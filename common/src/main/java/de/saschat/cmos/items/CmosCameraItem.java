@@ -1,9 +1,11 @@
 package de.saschat.cmos.items;
 
 import de.saschat.cmos.ExposureComputerMod;
+import de.saschat.cmos.registry.ComponentRegistry;
 import de.saschat.cmos.blocks.tiles.WirelessReceiverTile;
 import de.saschat.cmos.registry.ComponentRegistry;
 import de.saschat.cmos.util.Location;
+import de.saschat.cmos.*;
 import io.github.mortuusars.exposure.data.ColorPalettes;
 import io.github.mortuusars.exposure.server.CameraInstances;
 import io.github.mortuusars.exposure.world.camera.CameraId;
@@ -32,6 +34,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import org.jetbrains.annotations.NotNull;
 
+import java.lang.reflect.*;
 import java.util.List;
 import java.util.Optional;
 
@@ -83,23 +86,30 @@ public class CmosCameraItem extends CameraItem {
         return InteractionResult.FAIL;
     }
 
+    private static FilmProperties defaultFilmProperties = new FilmProperties(ExposureType.COLOR, Optional.of(128), ColorPalettes.DEFAULT, DitherMode.CLEAN, FilmStyle.EMPTY);
     public CmosCameraItem(Properties properties) {
         super(properties);
     }
 
-    private static FilmProperties fp = new FilmProperties(ExposureType.COLOR, Optional.of(128), ColorPalettes.DEFAULT, DitherMode.CLEAN, FilmStyle.EMPTY);
     @Override
     public @NotNull FilmProperties getFilmProperties(ItemStack stack) {
-        return fp;
+        if(!stack.has(ComponentRegistry.FILM_PROPERTIES.get())) {
+            stack.set(ComponentRegistry.FILM_PROPERTIES.get(),defaultFilmProperties);
+        }
+        return stack.get(ComponentRegistry.FILM_PROPERTIES.get());
+    }
+
+    public void setFilmProperties(ItemStack stack, FilmProperties fp) {
+        stack.set(ComponentRegistry.FILM_PROPERTIES.get(),fp);
     }
 
     protected @NotNull List<Attachment<?>> defineAttachments() {
-        return List.of();
+        return List.of(Attachment.FLASH, Attachment.LENS, Attachment.FILTER);
     }
-
+    
     @Override
     public boolean hasAttachmentsMenu() {
-        return false;
+        return true;
     }
 
     private static ResourceLocation cc = ResourceLocation.fromNamespaceAndPath(ExposureComputerMod.MOD_ID, "cmos_camera");
@@ -129,7 +139,40 @@ public class CmosCameraItem extends CameraItem {
 
     @Override
     public int calculateCooldownAfterShot(ItemStack stack, CaptureParameters captureParameters) {
-        return 100;
+        Double cd = Config.Server.CMOS_CAMERA_COOLDOWN.get();
+        if (Config.Server.CMOS_CAMERA_DO_COOLDOWN_MODIFIERS.get()) {
+            Integer res_cooldown = Config.Server.COOLDOWN_RESOLUTION.get();
+            Double bw_cooldown = Config.Server.COOLDOWN_BW.get();
+            Double silent_cooldown = Config.Server.COOLDOWN_SILENT.get();
+            boolean isBnW;
+            Integer size;
+            FilmProperties filmProperties = getFilmProperties(stack);
+            try {
+                Field f = CaptureParameters.class.getDeclaredField("filmProperties");
+                f.setAccessible(true);
+                FilmProperties fp = (FilmProperties)f.get(captureParameters);
+                size = fp.getSize();
+                Field f2 = FilmProperties.class.getDeclaredField("type");
+                f2.setAccessible(true);
+                ExposureType et = (ExposureType)f2.get(fp);
+                isBnW = et.getSerializedName() == "black_and_white";
+            } catch(Exception e) {
+                size = filmProperties.getSize();
+                isBnW = false; // cannot be determined without extracting from fp so take the safer route
+            }
+            Double res_double = res_cooldown.doubleValue();
+            Double size_double = size.doubleValue();
+            if (res_double != 0) {
+                cd *= (size_double*size_double)/(res_double*res_double);
+            }
+            if (isBnW) {
+                cd *= bw_cooldown;
+            }
+            if (stack.getEntityRepresentation().isSilent()) {
+                cd *= silent_cooldown;
+            }
+        }
+        return cd.intValue();
     }
 
     @Override
